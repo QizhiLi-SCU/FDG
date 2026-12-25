@@ -15,7 +15,7 @@ import torch.optim as optim
 import torch.nn.functional as F
 from sklearn.metrics import f1_score
 from torch.utils.data import DataLoader
-from transformers import RobertaTokenizer
+from transformers import AutoTokenizer
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(ROOT_DIR)
@@ -88,16 +88,17 @@ if __name__ == '__main__':
     seed = args.seed
     set_seed(seed)
 
-    model_path = '/sdc1/liqizhi/huggingface/%s' % args.model
-    tokenizer = RobertaTokenizer.from_pretrained(model_path)
+    # model_path = '/sdc1/liqizhi/huggingface/%s' % args.model
+    model_path = '/home/ubuntu/wentao/huggingface/%s' % args.model
+    tokenizer = AutoTokenizer.from_pretrained(model_path)
 
     amazon_dir_path = 'datasets/amazon'
     imdb_dir_path = 'datasets/imdb'
     sst_dir_path = 'datasets/sst'
     pheme_dir_path = 'datasets/PHEME'
-    mnli_dir_path = 'datasets/NLI/MNLI'
-    sick_dir_path = 'datasets/NLI/SICK'
-    snli_dir_path = 'datasets/NLI/SNLI'
+    mnli_dir_path = 'datasets/MNLI'
+    sick_dir_path = 'datasets/SICK'
+    snli_dir_path = 'datasets/SNLI'
 
     # target_domain = args.target_domain
 
@@ -144,7 +145,7 @@ if __name__ == '__main__':
             else:
                 val_dataset, test_dataset = utils.load_sst_dataset_original(sst_dir_path, tokenizer, max_length)
 
-            val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
+            # val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
     elif target_domain in rumour_domains:
         train_datasets, test_dataset, num_domain_labels = utils.load_pheme_dataset(pheme_dir_path,
                                                                                    target_domain,
@@ -158,7 +159,7 @@ if __name__ == '__main__':
             val_dataset, test_dataset = utils.load_snli_sick_datasets(sick_dir_path, tokenizer,
                                                                       single_sentence_max_length,
                                                                       max_length)
-            val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
+            # val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
         elif target_domain == 'snli':
             train_datasets, num_domain_labels = utils.load_mnli_datasets(mnli_dir_path, target_domain,
                                                                          tokenizer,
@@ -167,7 +168,7 @@ if __name__ == '__main__':
             val_dataset, test_dataset = utils.load_snli_sick_datasets(snli_dir_path, tokenizer,
                                                                       single_sentence_max_length,
                                                                       max_length)
-            val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
+            # val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
         else:
             train_datasets, test_dataset, num_domain_labels = utils.load_mnli_datasets(mnli_dir_path,
                                                                                        target_domain,
@@ -212,14 +213,9 @@ if __name__ == '__main__':
         eps=1.0e-8
     )
 
-    best_F1 = 0.0
-    best_val_loss = float('inf')
     epoch_time = time.time()
     batch_index = 0
     epoch_index = 0
-    last_improve = 0
-    require_improvement = 5
-    flag = False
     for epoch in range(num_epochs):
         total_loss = 0.0
         num_train_steps = 0
@@ -265,36 +261,17 @@ if __name__ == '__main__':
             loss.backward()
 
             optimizer.step()
+
         print('epoch duration: %.4f' % (time.time() - epoch_time))
 
-        if target_domain == 'imdb' or target_domain == 'sst' or target_domain == 'sick' or target_domain == 'snli':
-            val_loss, f1 = evaluate(model, val_dataloader, target_domain)
+        _, f1 = evaluate(model, test_dataloader, target_domain)
 
-            if val_loss < best_val_loss:
-                best_val_loss = val_loss
+        print("Epoch {}, F1: {:.4f}, ".format(epoch, f1))
 
-                _, test_f1 = evaluate(model, test_dataloader, target_domain)
+    print('Best F1: {:.4f}'.format(f1))
 
-                if test_f1 > best_F1:
-                    best_F1 = test_f1
+    if not os.path.exists('results/%s/CLS/%s' % (task_name, args.model)):
+        os.makedirs('results/%s/CLS/%s' % (task_name, args.model))
 
-                last_improve = epoch_index
-
-            print("Epoch {}, loss: {:.4f}, best F1: {:.4f}".format(epoch, val_loss, best_F1))
-
-        else:
-            _, f1 = evaluate(model, test_dataloader, target_domain)
-
-            if f1 > best_F1:
-                best_F1 = f1
-                last_improve = epoch_index
-
-            print("Epoch {}, F1: {:.4f}, ".format(epoch, f1))
-
-    print('Best F1: {:.4f}'.format(best_F1))
-
-    if not os.path.exists('results/scores/%s/CLS/%s' % (task_name, args.model)):
-        os.makedirs('results/scores/%s/CLS/%s' % (task_name, args.model))
-
-    with open('results/scores/%s/CLS/%s/%s.txt' % (task_name, args.model, target_domain), 'a') as f:
-        f.write('f1: %.4f\n' % best_F1)
+    with open('results/%s/CLS/%s/%s.txt' % (task_name, args.model, target_domain), 'a') as f:
+        f.write('f1: %.4f\n' % f1)

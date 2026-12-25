@@ -208,14 +208,9 @@ if __name__ == '__main__':
         eps=1.0e-8
     )
 
-    best_F1 = 0.0
-    best_val_loss = float('inf')
     # epoch_time = time.time()
     batch_index = 0
     epoch_index = 0
-    last_improve = 0
-    require_improvement = 5
-    flag = False
     for epoch in range(num_epochs):
         total_loss = 0.0
         num_train_steps = 0
@@ -267,31 +262,9 @@ if __name__ == '__main__':
 
             optimizer.step()
 
-        if target_domain == 'imdb' or target_domain == 'sst' or target_domain == 'sick' or target_domain == 'snli':
-            val_loss, f1 = evaluate(backbone, val_dataloader, target_domain)
+        _, f1 = evaluate(backbone, test_dataloader, target_domain)
 
-            if val_loss < best_val_loss:
-                best_val_loss = val_loss
-                # torch.save(model.state_dict(), save_dir)
+        print("Epoch {}, F1: {:.4f}, ".format(epoch, f1))
 
-                _, test_f1 = evaluate(backbone, test_dataloader, target_domain)
-
-                if test_f1 > best_F1:
-                    best_F1 = test_f1
-
-                last_improve = epoch_index
-
-            print("Epoch {}, loss: {:.4f}, best F1: {:.4f}".format(epoch, val_loss, best_F1))
-
-        else:
-            _, f1 = evaluate(backbone, test_dataloader, target_domain)
-
-            if f1 > best_F1:
-                best_F1 = f1
-                last_improve = epoch_index
-                # torch.save(model.state_dict(), save_dir)
-
-            print("Epoch {}, F1: {:.4f}, ".format(epoch, f1))
-
-    print('Best F1: {:.4f}'.format(best_F1))
+    print('Best F1: {:.4f}'.format(f1))
 

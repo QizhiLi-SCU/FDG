@@ -8,7 +8,9 @@ import tqdm
 import time
 import torch
 import random
+import logging
 import argparse
+import itertools
 import numpy as np
 import torch.nn as nn
 import torch.optim as optim
@@ -19,9 +21,30 @@ from transformers import AutoTokenizer
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(ROOT_DIR)
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
 import utils
 from models import FuzzyDG
 
+
+if not os.path.exists('logs'):
+    os.makedirs('logs')
+
+logger = logging.getLogger("FDG")
+logger.setLevel(logging.INFO)
+
+formatter = logging.Formatter(
+    fmt="%(asctime)s - %(levelname)s - %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S"
+)
+
+os.makedirs("logs", exist_ok=True)
+file_handler = logging.FileHandler("logs/train.log")
+file_handler.setFormatter(formatter)
+logger.addHandler(file_handler)
+
+console_handler = logging.StreamHandler()
+console_handler.setFormatter(formatter)
+logger.addHandler(console_handler)
 
 def set_seed(seed):
     random.seed(seed)
@@ -85,12 +108,13 @@ if __name__ == '__main__':
     parser.add_argument('--criteria', choices=['ce', 'fcls'], default='ce')
     parser.add_argument('--contrastive', choices=['original', 'fuzzy'], default='fuzzy')
     parser.add_argument('--sigma', type=float, default=1.0)
-    parser.add_argument('--lr', type=float, default=1e-5)
+    parser.add_argument('--lr', type=float, default=1e-6)
     parser.add_argument('--save_losses', action='store_true')
     parser.add_argument('--seed', type=int, default=9)
     parser.add_argument('--cuda', type=str, default=0)
     parser.add_argument('--model', type=str, default='roberta-base')
     parser.add_argument('--domain_label', type=float, default=0.5)
+    parser.add_argument('--compute_mmd', action='store_true')
     args = parser.parse_args()
 
     print(args)
@@ -112,16 +136,17 @@ if __name__ == '__main__':
 
     # model_path = '/home/liqizhi/workspace/KernelWord/pretrained_parameters/%s' % args.model
     # model_path = '/home/liqizhi/huggingface/%s' % args.model
-    model_path = '/sdc1/liqizhi/huggingface/%s' % args.model
+    # model_path = '/sdc1/liqizhi/huggingface/%s' % args.model
+    model_path = '/home/ubuntu/wentao/huggingface/%s' % args.model
     tokenizer = AutoTokenizer.from_pretrained(model_path)
 
     amazon_dir_path = 'datasets/amazon'
     imdb_dir_path = 'datasets/imdb'
     sst_dir_path = 'datasets/sst'
     pheme_dir_path = 'datasets/PHEME'
-    mnli_dir_path = 'datasets/NLI/MNLI'
-    sick_dir_path = 'datasets/NLI/SICK'
-    snli_dir_path = 'datasets/NLI/SNLI'
+    mnli_dir_path = 'datasets/MNLI'
+    sick_dir_path = 'datasets/SICK'
+    snli_dir_path = 'datasets/SNLI'
 
     s_verbalizer = {
         'good': 1,
@@ -152,7 +177,9 @@ if __name__ == '__main__':
 
     weight_decay = 1e-2
     lr = args.lr  # 0.000015
-    num_epochs = 15
+    # num_epochs = 30
+    num_epochs = 1
+
 
     if target_domain in sa_domains:
         task_name = 'sa'
@@ -168,12 +195,12 @@ if __name__ == '__main__':
                                                                                    tokenizer, max_length)
 
             if args.target_domain == 'imdb':
-                val_dataset, test_dataset = utils.load_imdb_dataset_original(imdb_dir_path, tokenizer,
+                _, test_dataset = utils.load_imdb_dataset_original(imdb_dir_path, tokenizer,
                                                                              max_length)
             else:
-                val_dataset, test_dataset = utils.load_sst_dataset_original(sst_dir_path, tokenizer, max_length)
+                _, test_dataset = utils.load_sst_dataset_original(sst_dir_path, tokenizer, max_length)
 
-            val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
+            # val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
     elif target_domain in rumour_domains:
         task_name = 'rumour'
         train_datasets, test_dataset, num_domain_labels = utils.load_pheme_dataset(pheme_dir_path,
@@ -186,19 +213,19 @@ if __name__ == '__main__':
                                                                          tokenizer,
                                                                          single_sentence_max_length,
                                                                          max_length)
-            val_dataset, test_dataset = utils.load_snli_sick_datasets(sick_dir_path, tokenizer,
+            _, test_dataset = utils.load_snli_sick_datasets(sick_dir_path, tokenizer,
                                                                       single_sentence_max_length,
                                                                       max_length)
-            val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
+            # val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
         elif target_domain == 'snli':
             train_datasets, num_domain_labels = utils.load_mnli_datasets(mnli_dir_path, target_domain,
                                                                          tokenizer,
                                                                          single_sentence_max_length,
                                                                          max_length)
-            val_dataset, test_dataset = utils.load_snli_sick_datasets(snli_dir_path, tokenizer,
+            _, test_dataset = utils.load_snli_sick_datasets(snli_dir_path, tokenizer,
                                                                       single_sentence_max_length,
                                                                       max_length)
-            val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
+            # val_dataloader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=12)
         else:
             train_datasets, test_dataset, num_domain_labels = utils.load_mnli_datasets(mnli_dir_path,
                                                                                        target_domain,
@@ -254,14 +281,15 @@ if __name__ == '__main__':
     mean_sort = 'full'
     mean_decay_param = 1.0
     cov_weighting_loss = FuzzyDG.CoVWeightingLoss(mean_sort, mean_decay_param, device, num_losses=num_losses,
-                                                  save_losses=args.save_losses, target_domain=target_domain)
+                                                  save_losses=args.save_losses, target_domain=target_domain,
+                                                  seed=seed)
 
     criteria = nn.CrossEntropyLoss()
 
-    model_parameters = count_parameters(model)
-    model_parameters += count_parameters(so)
-    model_parameters += count_parameters(fm)
-    print('Number of parameters: {:.4f}M'.format(model_parameters))
+    # model_parameters = count_parameters(model)
+    # model_parameters += count_parameters(so)
+    # model_parameters += count_parameters(fm)
+    # print('Number of parameters: {:.4f}M'.format(model_parameters))
 
     if args.fm != 'none' and args.scl:
         param_list = [
@@ -292,21 +320,17 @@ if __name__ == '__main__':
         eps=1.0e-8
     )
 
-    best_F1 = 0.0
-    best_val_loss = float('inf')
     batch_index = 0
     epoch_index = 0
-    last_improve = 0
-    require_improvement = 5
-    flag = False
     for epoch in range(num_epochs):
         total_loss = 0.0
         num_train_steps = 0
-
         start_time = time.time()
         # train_iters = zip(*train_dataloader)
         pbar = tqdm.tqdm(zip(*train_dataloader),
                          desc='seed {}, sigma {}, target domain {}, Training epoch {}'.format(seed, sigma, target_domain, epoch))
+        fm_loss_one_epoch = []
+        domain_epoch_features = [[] for _ in range(num_domain_labels)]
         for step, batches in enumerate(pbar):
             model.train()
 
@@ -319,8 +343,12 @@ if __name__ == '__main__':
                 domains = batch[3].tolist()
 
                 s_logits, d_logits, cls_hidden_states = model(input_ids, att_masks)
+                hidden_size = cls_hidden_states.shape[-1]
 
                 cls_hidden_states_list.append(cls_hidden_states)
+
+                if args.compute_mmd:
+                    domain_epoch_features[idx % num_domain_labels].append(cls_hidden_states.detach().cpu())
 
                 s_logits_list.append(s_logits)
                 d_logits_list.append(d_logits)
@@ -350,6 +378,8 @@ if __name__ == '__main__':
             elif args.fm == 'shannon':
                 fm_loss = fm(d_logits)
 
+            # print(f'fm_loss: {fm_loss}, ce_loss: {ce_loss}, scl_loss: {contrastive_loss}')
+
             if args.scl and args.fm != 'none':
                 loss = cov_weighting_loss([ce_loss, fm_loss, contrastive_loss],
                                           losses_names=['ce', 'df', 'frcl'],
@@ -368,34 +398,35 @@ if __name__ == '__main__':
 
             optimizer.step()
 
-        if target_domain == 'imdb' or target_domain == 'sst' or target_domain == 'sick' or target_domain == 'snli':
-            val_loss, f1 = evaluate(model, val_dataloader, target_domain)
+            if args.compute_mmd:
+                fm_loss_one_epoch.append(fm_loss.detach().cpu())
 
-            if val_loss < best_val_loss:
-                best_val_loss = val_loss
+        test_loss, f1 = evaluate(model, test_dataloader, target_domain)
 
-                _, test_f1 = evaluate(model, test_dataloader, target_domain)
+        if args.compute_mmd:
+            fm_loss_avg = torch.mean(torch.tensor(fm_loss_one_epoch))
+            domain_epoch_features = [
+                torch.cat(domain_epoch_features[k], dim=0) for k in range(num_domain_labels)
+            ]
 
-                if test_f1 > best_F1:
-                    best_F1 = test_f1
+            mmd_values = []
+            for i, j in itertools.combinations(range(num_domain_labels), 2):
+                mmd_ij = utils.compute_mmd(domain_epoch_features[i], domain_epoch_features[j], sigma=1.0)
+                mmd_values.append(mmd_ij)
 
-                last_improve = epoch_index
+            avg_mmd = sum(mmd_values) / len(mmd_values)
 
-            print("Epoch {}, loss: {:.4f}, best F1: {:.4f}".format(epoch, val_loss, best_F1))
+            if not os.path.exists('results/visualize/fm_degrees/'):
+                os.makedirs('results/visualize/fm_degrees/')
 
-        else:
-            test_loss, f1 = evaluate(model, test_dataloader, target_domain)
+            with open(f'results/visualize/fm_degrees/{target_domain}_mmd_fm.txt', 'a') as f:
+                f.write(f'epoch: {epoch + 1} | fm loss: {fm_loss_avg} | mmd: {avg_mmd}\n')
 
-            if f1 > best_F1:
-                best_F1 = f1
-                last_improve = epoch_index
-                torch.save(model.state_dict(), save_dir)
+        # print("Epoch {}, loss: {:.4f}, F1: {:.4f}, ".format(epoch, test_loss, f1))
+        logger.info(f"Epoch {epoch} | loss={test_loss:.4f} | F1={f1:.4f}")
 
-            print("Epoch {}, loss: {:.4f}, F1: {:.4f}, ".format(epoch, test_loss, f1))
+    if not os.path.exists('results/%s/FDG/fm_%s_scl_%s_contrastive_%s_%s/%s' % (task_name, args.fm, args.scl, args.contrastive, args.model, domain_label)):
+        os.makedirs('results/%s/FDG/fm_%s_scl_%s_contrastive_%s_%s/%s' % (task_name, args.fm, args.scl, args.contrastive, args.model, domain_label))
 
-    if not os.path.exists('results/scores/%s/FDG/fm_%s_scl_%s_%s/%s' % (task_name, args.fm, args.scl, args.model, domain_label)):
-        os.makedirs('results/scores/%s/FDG/fm_%s_scl_%s_%s/%s' % (task_name, args.fm, args.scl, args.model, domain_label))
-
-    with open('results/scores/%s/FDG/fm_%s_scl_%s_%s/%s/%s.txt' % (task_name, args.fm, args.scl, args.model, domain_label, target_domain), 'a') as f:
-        f.write('f1: %.4f\n' % best_F1)
-
+    with open('results/%s/FDG/fm_%s_scl_%s_contrastive_%s_%s/%s/%s.txt' % (task_name, args.fm, args.scl, args.contrastive, args.model, domain_label, target_domain), 'a') as f:
+        f.write('f1: %.4f\n' % f1)
